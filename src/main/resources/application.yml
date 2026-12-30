@@ -1,0 +1,17 @@
+spring:
+  application:
+    name: tyro-agent
+  main:
+    web-application-type: none
+    banner-mode: off
+  ai:
+    google:
+      genai:
+        api-key: ${GEMINI_API_KEY:}
+        chat:
+          options:
+            model: ${GEMINI_MODEL:gemini-2.5-flash}
+
+factory:
+  cli:
+    enabled: true
