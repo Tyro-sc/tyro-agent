@@ -221,4 +221,38 @@ class ArtifactWriterTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("symlink");
     }
+
+    @Test
+    void preflightsMetadataDirectoriesBeforeWritingAnyTests(@TempDir Path output) throws Exception {
+        Files.createDirectories(output.resolve(".tyro-factory/manifest.json"));
+        var suite = new GeneratedTestSuite(
+                List.of(new GeneratedTestSuite.GeneratedFile("LoginPageTest.groovy", "class LoginPageTest {}")),
+                List.of(),
+                List.of()
+        );
+
+        assertThatThrownBy(() -> writer.writeAll(output, "com.acme.ui", false, samplePlan(), suite, List.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("directory");
+
+        assertThat(output.resolve("src/test/groovy/com/acme/ui/LoginPageTest.groovy")).doesNotExist();
+    }
+
+    @Test
+    void rejectsAncestorDescendantTargetConflictsBeforeWriting(@TempDir Path output) {
+        var suite = new GeneratedTestSuite(
+                List.of(
+                        new GeneratedTestSuite.GeneratedFile("Outer.groovy", "first"),
+                        new GeneratedTestSuite.GeneratedFile("Outer.groovy/InnerTest.groovy", "second")
+                ),
+                List.of(),
+                List.of()
+        );
+
+        assertThatThrownBy(() -> writer.writeAll(output, "com.acme.ui", false, samplePlan(), suite, List.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("conflicts");
+
+        assertThat(output.resolve("src/test/groovy/com/acme/ui/Outer.groovy")).doesNotExist();
+    }
 }

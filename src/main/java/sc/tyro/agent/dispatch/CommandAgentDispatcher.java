@@ -5,14 +5,15 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import sc.tyro.agent.model.DispatchMode;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Component
 public class CommandAgentDispatcher implements AgentDispatcher {
@@ -56,14 +57,12 @@ public class CommandAgentDispatcher implements AgentDispatcher {
                 .replace("{{outputDir}}", shellQuote(outputDir.toString()))
                 .replace("{{manifestFile}}", shellQuote(manifestFile.toString()));
 
-        Path outputLog = null;
         Process process = null;
+        Thread drainThread = null;
         try {
-            outputLog = Files.createTempFile("tyro-dispatch-", ".log");
             ProcessBuilder builder = new ProcessBuilder("sh", "-c", resolvedCommand)
                     .directory(outputDir.toFile())
-                    .redirectErrorStream(true)
-                    .redirectOutput(outputLog.toFile());
+                    .redirectErrorStream(true);
             builder.environment().put("TYRO_HANDOFF_FILE", handoffFile.toString());
             builder.environment().put("TYRO_OUTPUT_DIR", outputDir.toString());
             builder.environment().put("TYRO_MANIFEST_FILE", manifestFile.toString());
@@ -71,30 +70,65 @@ public class CommandAgentDispatcher implements AgentDispatcher {
             process = builder.start();
             process.getOutputStream().close();
 
+            ByteArrayOutputStream captured = new ByteArrayOutputStream();
+            AtomicBoolean truncated = new AtomicBoolean(false);
+            InputStream mergedStream = process.getInputStream();
+            drainThread = Thread.ofPlatform().daemon(true).name("tyro-dispatch-drain").start(() ->
+                    drainBounded(mergedStream, captured, truncated));
+
             boolean finished = process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
             if (!finished) {
                 destroyProcessTree(process);
+                joinQuietly(drainThread);
                 return new DispatchResult(false, 124, "Dispatch command timed out after " + timeout);
             }
-            String output = readBoundedOutput(outputLog);
+            joinQuietly(drainThread);
+            String output = captured.toString(StandardCharsets.UTF_8);
+            if (truncated.get()) {
+                output = output + "\n...[output truncated]";
+            }
             int exitCode = process.exitValue();
             return new DispatchResult(exitCode == 0, exitCode, output.trim());
         } catch (InterruptedException e) {
             if (process != null) {
                 destroyProcessTree(process);
             }
+            if (drainThread != null) {
+                joinQuietly(drainThread);
+            }
             Thread.currentThread().interrupt();
             return new DispatchResult(false, 1, "Dispatch command interrupted: " + e.getMessage());
         } catch (IOException e) {
             return new DispatchResult(false, 1, "Failed to run dispatch command: " + e.getMessage());
-        } finally {
-            if (outputLog != null) {
-                try {
-                    Files.deleteIfExists(outputLog);
-                } catch (IOException ignored) {
-                    // Best-effort cleanup of temp log file
+        }
+    }
+
+    private void drainBounded(InputStream in, ByteArrayOutputStream out, AtomicBoolean truncated) {
+        byte[] buffer = new byte[4096];
+        try (in) {
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                int remaining = MAX_OUTPUT_BYTES - out.size();
+                if (remaining > 0) {
+                    int toWrite = Math.min(read, remaining);
+                    out.write(buffer, 0, toWrite);
+                    if (toWrite < read) {
+                        truncated.set(true);
+                    }
+                } else {
+                    truncated.set(true);
                 }
             }
+        } catch (IOException ignored) {
+            // Stream closed when process exits or is forcibly destroyed
+        }
+    }
+
+    private void joinQuietly(Thread thread) {
+        try {
+            thread.join(2000);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -115,16 +149,6 @@ public class CommandAgentDispatcher implements AgentDispatcher {
             process.waitFor(2, TimeUnit.SECONDS);
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
-        }
-    }
-
-    private String readBoundedOutput(Path outputLog) throws IOException {
-        try (InputStream in = Files.newInputStream(outputLog)) {
-            byte[] bytes = in.readNBytes(MAX_OUTPUT_BYTES + 1);
-            if (bytes.length > MAX_OUTPUT_BYTES) {
-                return new String(bytes, 0, MAX_OUTPUT_BYTES, StandardCharsets.UTF_8) + "\n...[output truncated]";
-            }
-            return new String(bytes, StandardCharsets.UTF_8);
         }
     }
 

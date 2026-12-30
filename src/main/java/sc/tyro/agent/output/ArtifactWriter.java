@@ -8,10 +8,12 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -46,7 +48,7 @@ public class ArtifactWriter {
         Path normalizedOutput = outputDir.toAbsolutePath().normalize();
         Path metaDir = normalizedOutput.resolve(METADATA_DIR);
         Path planFile = metaDir.resolve("test-plan.json");
-        assertNoSymlinkBetween(normalizedOutput, planFile);
+        preflightMetadataTargets(normalizedOutput, metaDir, List.of(planFile));
         try {
             Files.createDirectories(metaDir);
             writeMetadataFile(normalizedOutput, planFile, objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(plan));
@@ -85,9 +87,7 @@ public class ArtifactWriter {
         Path planFile = metaDir.resolve("test-plan.json");
         Path handoffFile = metaDir.resolve("handoff.md");
         Path manifestFile = metaDir.resolve("manifest.json");
-        assertNoSymlinkBetween(normalizedOutput, planFile);
-        assertNoSymlinkBetween(normalizedOutput, handoffFile);
-        assertNoSymlinkBetween(normalizedOutput, manifestFile);
+        preflightMetadataTargets(normalizedOutput, metaDir, List.of(planFile, handoffFile, manifestFile));
 
         try {
             List<Path> writtenTestFiles = new ArrayList<>();
@@ -124,10 +124,22 @@ public class ArtifactWriter {
         }
     }
 
+    private void preflightMetadataTargets(Path outputRoot, Path metaDir, List<Path> metadataFiles) {
+        assertNoSymlinkBetween(outputRoot, metaDir);
+        if (Files.exists(metaDir, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(metaDir, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("Metadata directory path exists as a non-directory: " + metaDir);
+        }
+        for (Path metadataFile : metadataFiles) {
+            assertNoSymlinkBetween(outputRoot, metadataFile);
+            if (Files.isDirectory(metadataFile, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IllegalArgumentException("Metadata path is an existing directory: " + metadataFile);
+            }
+        }
+    }
+
     private void writeTestFile(Path target, String content, boolean overwrite) throws IOException {
         if (overwrite) {
-            Files.writeString(target, content, StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+            atomicReplace(target, content);
         } else {
             Files.writeString(target, content, StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
@@ -139,8 +151,27 @@ public class ArtifactWriter {
         if (Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalArgumentException("Metadata path is a directory: " + target);
         }
-        Files.writeString(target, content, StandardCharsets.UTF_8,
-                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+        atomicReplace(target, content);
+    }
+
+    private void atomicReplace(Path target, String content) throws IOException {
+        Path parent = target.getParent();
+        Path tmp = Files.createTempFile(parent, ".tyro-tmp-", ".tmp");
+        try {
+            Files.writeString(tmp, content, StandardCharsets.UTF_8, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+            try {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException | RuntimeException e) {
+            try {
+                Files.deleteIfExists(tmp);
+            } catch (IOException ignored) {
+                // Best-effort cleanup
+            }
+            throw e;
+        }
     }
 
     private List<PendingWrite> validateAndResolve(
@@ -182,6 +213,17 @@ public class ArtifactWriter {
                         "Target test file already exists: " + target + ". Re-run with --overwrite to replace it.");
             }
             pending.add(new PendingWrite(target, file.content() == null ? "" : file.content()));
+        }
+
+        for (PendingWrite candidate : pending) {
+            Path parent = candidate.target().getParent();
+            while (parent != null && parent.startsWith(packageDir) && !parent.equals(packageDir)) {
+                if (seenTargets.contains(parent)) {
+                    throw new IllegalArgumentException(
+                            "Generated file path conflicts with another file used as a parent directory: " + candidate.target());
+                }
+                parent = parent.getParent();
+            }
         }
         return pending;
     }
