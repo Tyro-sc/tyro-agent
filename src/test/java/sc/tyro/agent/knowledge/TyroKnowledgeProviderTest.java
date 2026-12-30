@@ -22,6 +22,7 @@ class TyroKnowledgeProviderTest {
                 .contains("field(")
                 .contains("dropdown(")
                 .contains("button(")
+                .contains("clickOn")
                 .contains("@ExtendWith(TyroExtension)");
     }
 

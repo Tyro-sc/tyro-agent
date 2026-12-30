@@ -1,5 +1,5 @@
-# Stage 1: Build GraalVM native executable
-FROM ghcr.io/graalvm/native-image-community:21 AS builder
+# Stage 1: Build GraalVM native executable (Spring Boot 4.x requires GraalVM 25+)
+FROM ghcr.io/graalvm/native-image-community:25 AS builder
 
 WORKDIR /build
 

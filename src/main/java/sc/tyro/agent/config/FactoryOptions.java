@@ -31,7 +31,7 @@ public record FactoryOptions(
                     "Invalid --package value '" + packageName + "'. Must be a valid Java/Groovy package name.");
         }
 
-        boolean overwrite = args.containsOption("overwrite");
+        boolean overwrite = booleanOption(args, "overwrite");
         DispatchMode dispatchMode = DispatchMode.fromOption(optionOrDefault(args, "dispatch", "file"));
         String dispatchCommand = optionalValue(args, "dispatch-command");
         if (dispatchMode == DispatchMode.COMMAND && (dispatchCommand == null || dispatchCommand.isBlank())) {
@@ -41,7 +41,7 @@ public record FactoryOptions(
 
         String provider = optionOrDefault(args, "provider", "google-genai");
         String model = optionalValue(args, "model");
-        boolean dryRun = args.containsOption("dry-run");
+        boolean dryRun = booleanOption(args, "dry-run");
         String bundleDocs = optionalValue(args, "bundle-docs");
         Path bundleDocsDir = (bundleDocs == null || bundleDocs.isBlank()) ? null : Path.of(bundleDocs);
 
@@ -57,6 +57,24 @@ public record FactoryOptions(
                 dryRun,
                 bundleDocsDir
         );
+    }
+
+    private static boolean booleanOption(ApplicationArguments args, String name) {
+        if (!args.containsOption(name)) {
+            return false;
+        }
+        String value = optionalValue(args, name);
+        if (value == null || value.isBlank()) {
+            return true;
+        }
+        if ("true".equalsIgnoreCase(value)) {
+            return true;
+        }
+        if ("false".equalsIgnoreCase(value)) {
+            return false;
+        }
+        throw new IllegalArgumentException(
+                "Invalid --" + name + " value '" + value + "'. Supported values: true, false");
     }
 
     private static String optionOrDefault(ApplicationArguments args, String name, String defaultValue) {

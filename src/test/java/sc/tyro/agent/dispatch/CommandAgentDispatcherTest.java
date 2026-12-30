@@ -91,4 +91,58 @@ class CommandAgentDispatcherTest {
         assertThat(timeoutResult.exitCode()).isEqualTo(124);
         assertThat(timeoutResult.message()).contains("timed out");
     }
+
+    @Test
+    void exportsPathsAsEnvironmentVariablesSafeForSpecialDirectoryNames(@TempDir Path tempDir) throws Exception {
+        Path trickyDir = Files.createDirectories(tempDir.resolve("dir_$(echo_PWNED)"));
+        Path handoff = trickyDir.resolve("handoff.md");
+        Path manifest = trickyDir.resolve("manifest.json");
+        Files.writeString(handoff, "ok");
+        Files.writeString(manifest, "{}");
+
+        DispatchResult result = dispatcher.dispatch(new DispatchRequest(
+                trickyDir, handoff, manifest, List.of(), "printf '%s' \"$TYRO_HANDOFF_FILE\""
+        ));
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.message()).isEqualTo(handoff.toAbsolutePath().normalize().toString());
+    }
+
+    @Test
+    void handlesLargeOutputWithoutPipeDeadlock(@TempDir Path outputDir) {
+        var boundedDispatcher = new CommandAgentDispatcher(java.time.Duration.ofSeconds(5));
+
+        DispatchResult result = boundedDispatcher.dispatch(new DispatchRequest(
+                outputDir,
+                outputDir.resolve("h.md"),
+                outputDir.resolve("m.json"),
+                List.of(),
+                "head -c 262144 /dev/zero | tr '\\0' 'a'"
+        ));
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.message().length()).isLessThanOrEqualTo(66_000);
+    }
+
+    @Test
+    void terminatesChildProcessTreeOnTimeout(@TempDir Path outputDir) throws Exception {
+        var shortTimeoutDispatcher = new CommandAgentDispatcher(java.time.Duration.ofMillis(300));
+        Path pidFile = outputDir.resolve("child.pid");
+
+        DispatchResult result = shortTimeoutDispatcher.dispatch(new DispatchRequest(
+                outputDir,
+                outputDir.resolve("h.md"),
+                outputDir.resolve("m.json"),
+                List.of(),
+                "sleep 30 & echo $! > child.pid; wait"
+        ));
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.exitCode()).isEqualTo(124);
+        assertThat(pidFile).exists();
+        long childPid = Long.parseLong(Files.readString(pidFile).trim());
+        boolean stillAlive = ProcessHandle.of(childPid).map(ProcessHandle::isAlive).orElse(false);
+        assertThat(stillAlive).isFalse();
+    }
 }

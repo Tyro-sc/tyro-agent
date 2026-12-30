@@ -3,9 +3,9 @@
 ## Core Conventions
 - Language: Groovy 6 with JUnit 6 (`org.junit.jupiter.api.*`).
 - Static DSL import: `import static sc.tyro.core.Tyro.*`
-- Test class annotation: `@ExtendWith(TyroExtension)`
+- Browser lifecycle fixture: projects typically provide a local JUnit 6 extension (e.g., `@ExtendWith(TyroExtension)` in the project's test package) that manages WebDriver / `WebBundle` lifecycle; do not assume `TyroExtension` is exported by `sc.tyro.core.Tyro.*`.
 - Navigation: `visit 'https://...'` (or relative/base URL configured in `setUp()`).
-- Never use raw Selenium or WebDriver APIs (`org.openqa.selenium.*`, `By.xpath`, `By.cssSelector`, `driver.findElement`). Always use Tyro's semantic components and DSL.
+- Never use raw Selenium or WebDriver APIs (`org.openqa.selenium.*`, `By.xpath`, `By.cssSelector`, `driver.findElement`) inside test methods. Always use Tyro's semantic components and DSL.
 
 ## Shared Component States
 All Tyro components support:
@@ -18,8 +18,8 @@ All Tyro components support:
 - `listBox('Label')` — `<select multiple>` (`ListBox`: `items`, `selectedItems`; actions `select`, `unselect`)
 - `comboBox('Label')` — `<input list>` + `<datalist>` (`ComboBox`: `fill`, `clear`, `select`)
 - `checkbox('Label')` / `radio('Label')` — states `checked`, `unchecked`; actions `check`, `uncheck`
-- `button('Text')` — `<button>`, `input[type=submit|button|reset]` (`Button`: property `text`; action `click`)
-- `link('Text')` — `<a>` (`Link`: properties `text`, `reference`; action `click`)
+- `button('Text')` — `<button>`, `input[type=submit|button|reset]` (`Button`: property `text`; action `clickOn`)
+- `link('Text')` — `<a>` (`Link`: properties `text`, `reference`; action `clickOn`)
 - `form()` / `form('Name')` — `<form>` (`Form`: states `valid`, `invalid`; actions `submit`, `reset`)
 - `image('Alt')` — `<img>` (`Image`: property `reference`)
 - `listView()` — `<ul>`/`<ol>` (`ListView`: `empty`, `items`)
@@ -30,7 +30,7 @@ All Tyro components support:
 - `clear email`
 - `on languages select 'FR'`
 - `on multiSelect unselect 'EN'`
-- `click button('Submit')`
+- `clickOn button('Submit')`
 - `check checkbox('Remember me')`
 - `submit form` / `reset form`
 
@@ -65,6 +65,7 @@ import org.junit.jupiter.api.extension.ExtendWith
 
 import static sc.tyro.core.Tyro.*
 
+// Assumes a project-local TyroExtension fixture in the target test suite
 @ExtendWith(TyroExtension)
 class LoginPageTest {
     @BeforeEach
@@ -81,7 +82,7 @@ class LoginPageTest {
         var password = field('Password')
         fill email with 'my@email.org'
         fill password with '123456'
-        click button('Sign in')
+        clickOn button('Sign in')
     }
 }
 ```

@@ -46,6 +46,7 @@ docker build -t tyro-agent:local .
 
 ```bash
 docker run --rm \
+  --user "$(id -u):$(id -g)" \
   -e GEMINI_API_KEY="$GEMINI_API_KEY" \
   -v "$PWD/my-feature-specs:/workspace/input:ro" \
   -v "$PWD/my-ui-project:/workspace/output" \
@@ -58,6 +59,7 @@ docker run --rm \
 
 ```bash
 docker run --rm \
+  --user "$(id -u):$(id -g)" \
   -e GEMINI_API_KEY="$GEMINI_API_KEY" \
   -v "$PWD/my-feature-specs:/workspace/input:ro" \
   -v "$PWD/my-ui-project:/workspace/output" \
@@ -75,10 +77,10 @@ Invoke a downstream coding agent CLI or wrapper script after generating tests:
   --output=./my-ui-project \
   --package=com.acme.ui \
   --dispatch=command \
-  --dispatch-command='claude -p \"Read {{handoffFile}} and implement the UI until all Tyro tests pass.\"'"
+  --dispatch-command='claude -p \"Read \$TYRO_HANDOFF_FILE and implement the UI until all Tyro tests pass.\"'"
 ```
 
-Available command placeholders: `{{handoffFile}}`, `{{outputDir}}`, `{{manifestFile}}`.
+`CommandAgentDispatcher` exports `TYRO_HANDOFF_FILE`, `TYRO_OUTPUT_DIR`, and `TYRO_MANIFEST_FILE` as environment variables (preferred inside quoted strings to avoid shell-expansion issues). Bare `{{handoffFile}}`, `{{outputDir}}`, and `{{manifestFile}}` placeholders are also supported when used outside quotes.
 
 ---
 

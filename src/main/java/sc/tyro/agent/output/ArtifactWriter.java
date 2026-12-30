@@ -8,17 +8,25 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 @Service
 public class ArtifactWriter {
 
     private static final String METADATA_DIR = ".tyro-factory";
+    private static final Pattern VALID_PACKAGE =
+            Pattern.compile("^[a-zA-Z_][a-zA-Z0-9_]*(\\.[a-zA-Z_][a-zA-Z0-9_]*)*$");
 
     private final ObjectMapper objectMapper;
 
@@ -36,10 +44,12 @@ public class ArtifactWriter {
 
     public Path writePlanOnly(Path outputDir, UiTestPlan plan) {
         Path normalizedOutput = outputDir.toAbsolutePath().normalize();
+        Path metaDir = normalizedOutput.resolve(METADATA_DIR);
+        Path planFile = metaDir.resolve("test-plan.json");
+        assertNoSymlinkBetween(normalizedOutput, planFile);
         try {
-            Path metaDir = Files.createDirectories(normalizedOutput.resolve(METADATA_DIR));
-            Path planFile = metaDir.resolve("test-plan.json");
-            Files.writeString(planFile, objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(plan), StandardCharsets.UTF_8);
+            Files.createDirectories(metaDir);
+            writeMetadataFile(normalizedOutput, planFile, objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(plan));
             return planFile;
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to write test-plan.json under " + normalizedOutput, e);
@@ -54,44 +64,87 @@ public class ArtifactWriter {
             GeneratedTestSuite suite,
             List<String> guardrailWarnings
     ) {
+        if (packageName == null || !VALID_PACKAGE.matcher(packageName).matches()) {
+            throw new IllegalArgumentException(
+                    "Invalid packageName '" + packageName + "'. Must be a valid Java/Groovy package name.");
+        }
+        if (suite == null) {
+            throw new IllegalArgumentException("GeneratedTestSuite must not be null.");
+        }
+
         Path normalizedOutput = outputDir.toAbsolutePath().normalize();
         Path packageDir = normalizedOutput.resolve("src/test/groovy")
                 .resolve(packageName.replace('.', '/'))
                 .toAbsolutePath()
                 .normalize();
 
-        List<PendingWrite> pendingWrites = validateAndResolve(packageDir, overwrite, suite.files());
+        assertNoSymlinkBetween(normalizedOutput, packageDir);
+        List<PendingWrite> pendingWrites = validateAndResolve(normalizedOutput, packageDir, overwrite, suite.files());
+
+        Path metaDir = normalizedOutput.resolve(METADATA_DIR);
+        Path planFile = metaDir.resolve("test-plan.json");
+        Path handoffFile = metaDir.resolve("handoff.md");
+        Path manifestFile = metaDir.resolve("manifest.json");
+        assertNoSymlinkBetween(normalizedOutput, planFile);
+        assertNoSymlinkBetween(normalizedOutput, handoffFile);
+        assertNoSymlinkBetween(normalizedOutput, manifestFile);
 
         try {
             List<Path> writtenTestFiles = new ArrayList<>();
             for (PendingWrite pending : pendingWrites) {
                 Files.createDirectories(pending.target().getParent());
-                Files.writeString(pending.target(), pending.content(), StandardCharsets.UTF_8);
+                assertNoSymlinkBetween(normalizedOutput, pending.target());
+                writeTestFile(pending.target(), pending.content(), overwrite);
                 writtenTestFiles.add(pending.target());
             }
 
-            Path planFile = writePlanOnly(outputDir, plan);
-            Path metaDir = planFile.getParent();
-            Path handoffFile = metaDir.resolve("handoff.md");
-            Files.writeString(handoffFile, renderHandoffMarkdown(plan, suite, writtenTestFiles, guardrailWarnings), StandardCharsets.UTF_8);
+            Files.createDirectories(metaDir);
+            writeMetadataFile(normalizedOutput, planFile, objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(plan));
+            writeMetadataFile(
+                    normalizedOutput,
+                    handoffFile,
+                    renderHandoffMarkdown(normalizedOutput, plan, suite, writtenTestFiles, guardrailWarnings)
+            );
 
-            Path manifestFile = metaDir.resolve("manifest.json");
             Map<String, Object> manifest = new LinkedHashMap<>();
             manifest.put("featureName", plan.featureName());
             manifest.put("packageName", packageName);
-            manifest.put("testFiles", writtenTestFiles.stream().map(Path::toString).toList());
-            manifest.put("planFile", planFile.toString());
-            manifest.put("handoffFile", handoffFile.toString());
+            manifest.put("testFiles", writtenTestFiles.stream().map(p -> toProjectRelative(normalizedOutput, p)).toList());
+            manifest.put("planFile", toProjectRelative(normalizedOutput, planFile));
+            manifest.put("handoffFile", toProjectRelative(normalizedOutput, handoffFile));
             manifest.put("guardrailWarnings", guardrailWarnings == null ? List.of() : guardrailWarnings);
-            Files.writeString(manifestFile, objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(manifest), StandardCharsets.UTF_8);
+            writeMetadataFile(normalizedOutput, manifestFile, objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(manifest));
 
             return new WrittenArtifacts(List.copyOf(writtenTestFiles), planFile, handoffFile, manifestFile);
+        } catch (FileAlreadyExistsException e) {
+            throw new IllegalStateException(
+                    "Target test file already exists: " + e.getFile() + ". Re-run with --overwrite to replace it.", e);
         } catch (IOException e) {
-            throw new UncheckedIOException("Failed to write generated artifacts under " + outputDir, e);
+            throw new UncheckedIOException("Failed to write generated artifacts under " + normalizedOutput, e);
         }
     }
 
+    private void writeTestFile(Path target, String content, boolean overwrite) throws IOException {
+        if (overwrite) {
+            Files.writeString(target, content, StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+        } else {
+            Files.writeString(target, content, StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        }
+    }
+
+    private void writeMetadataFile(Path outputRoot, Path target, String content) throws IOException {
+        assertNoSymlinkBetween(outputRoot, target);
+        if (Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("Metadata path is a directory: " + target);
+        }
+        Files.writeString(target, content, StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+    }
+
     private List<PendingWrite> validateAndResolve(
+            Path outputRoot,
             Path packageDir,
             boolean overwrite,
             List<GeneratedTestSuite.GeneratedFile> files
@@ -100,7 +153,11 @@ public class ArtifactWriter {
             throw new IllegalArgumentException("No generated files to write.");
         }
         List<PendingWrite> pending = new ArrayList<>();
+        Set<Path> seenTargets = new HashSet<>();
         for (GeneratedTestSuite.GeneratedFile file : files) {
+            if (file == null) {
+                throw new IllegalArgumentException("Generated file entry must not be null.");
+            }
             String rel = file.relativePath();
             if (rel == null || rel.isBlank()) {
                 throw new IllegalArgumentException("Generated file has a blank relativePath.");
@@ -110,10 +167,17 @@ public class ArtifactWriter {
                 throw new IllegalArgumentException("Generated file path must be relative: " + rel);
             }
             Path target = packageDir.resolve(relPath).toAbsolutePath().normalize();
-            if (!target.startsWith(packageDir)) {
+            if (!target.startsWith(packageDir) || target.equals(packageDir)) {
                 throw new IllegalArgumentException("Generated file path escapes target package directory: " + rel);
             }
-            if (!overwrite && Files.exists(target)) {
+            if (!seenTargets.add(target)) {
+                throw new IllegalArgumentException("Duplicate generated file path: " + rel);
+            }
+            assertNoSymlinkBetween(outputRoot, target);
+            if (Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IllegalArgumentException("Generated file target is an existing directory: " + rel);
+            }
+            if (!overwrite && Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
                 throw new IllegalStateException(
                         "Target test file already exists: " + target + ". Re-run with --overwrite to replace it.");
             }
@@ -122,7 +186,32 @@ public class ArtifactWriter {
         return pending;
     }
 
+    private void assertNoSymlinkBetween(Path outputRoot, Path target) {
+        if (!target.startsWith(outputRoot)) {
+            throw new IllegalArgumentException("Target path escapes output directory: " + target);
+        }
+        Path current = outputRoot;
+        if (Files.isSymbolicLink(current)) {
+            throw new IllegalArgumentException("Refusing to write through symlink output directory: " + current);
+        }
+        Path relative = outputRoot.relativize(target);
+        for (Path segment : relative) {
+            if (segment.toString().isEmpty()) {
+                continue;
+            }
+            current = current.resolve(segment);
+            if (Files.isSymbolicLink(current)) {
+                throw new IllegalArgumentException("Refusing to traverse or write through symlink: " + current);
+            }
+        }
+    }
+
+    private String toProjectRelative(Path outputRoot, Path path) {
+        return outputRoot.relativize(path).toString().replace('\\', '/');
+    }
+
     private String renderHandoffMarkdown(
+            Path outputRoot,
             UiTestPlan plan,
             GeneratedTestSuite suite,
             List<Path> writtenTestFiles,
@@ -139,7 +228,7 @@ public class ArtifactWriter {
 
         sb.append("## Generated Test Files\n");
         for (Path path : writtenTestFiles) {
-            sb.append("- `").append(path).append("`\n");
+            sb.append("- `").append(toProjectRelative(outputRoot, path)).append("`\n");
         }
 
         if (suite.assumptions() != null && !suite.assumptions().isEmpty()) {

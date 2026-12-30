@@ -6,15 +6,19 @@ import org.springframework.stereotype.Component;
 import sc.tyro.agent.model.DispatchMode;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 @Component
 public class CommandAgentDispatcher implements AgentDispatcher {
 
     private static final long DEFAULT_TIMEOUT_SECONDS = 900;
+    private static final int MAX_OUTPUT_BYTES = 64 * 1024;
 
     private final Duration timeout;
 
@@ -52,27 +56,75 @@ public class CommandAgentDispatcher implements AgentDispatcher {
                 .replace("{{outputDir}}", shellQuote(outputDir.toString()))
                 .replace("{{manifestFile}}", shellQuote(manifestFile.toString()));
 
+        Path outputLog = null;
+        Process process = null;
         try {
-            Process process = new ProcessBuilder("sh", "-c", resolvedCommand)
+            outputLog = Files.createTempFile("tyro-dispatch-", ".log");
+            ProcessBuilder builder = new ProcessBuilder("sh", "-c", resolvedCommand)
                     .directory(outputDir.toFile())
                     .redirectErrorStream(true)
-                    .start();
+                    .redirectOutput(outputLog.toFile());
+            builder.environment().put("TYRO_HANDOFF_FILE", handoffFile.toString());
+            builder.environment().put("TYRO_OUTPUT_DIR", outputDir.toString());
+            builder.environment().put("TYRO_MANIFEST_FILE", manifestFile.toString());
+
+            process = builder.start();
             process.getOutputStream().close();
 
             boolean finished = process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
             if (!finished) {
-                process.destroyForcibly();
-                process.waitFor(2, TimeUnit.SECONDS);
+                destroyProcessTree(process);
                 return new DispatchResult(false, 124, "Dispatch command timed out after " + timeout);
             }
-            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            String output = readBoundedOutput(outputLog);
             int exitCode = process.exitValue();
             return new DispatchResult(exitCode == 0, exitCode, output.trim());
         } catch (InterruptedException e) {
+            if (process != null) {
+                destroyProcessTree(process);
+            }
             Thread.currentThread().interrupt();
             return new DispatchResult(false, 1, "Dispatch command interrupted: " + e.getMessage());
         } catch (IOException e) {
             return new DispatchResult(false, 1, "Failed to run dispatch command: " + e.getMessage());
+        } finally {
+            if (outputLog != null) {
+                try {
+                    Files.deleteIfExists(outputLog);
+                } catch (IOException ignored) {
+                    // Best-effort cleanup of temp log file
+                }
+            }
+        }
+    }
+
+    private void destroyProcessTree(Process process) {
+        List<ProcessHandle> descendants = process.descendants().toList();
+        for (ProcessHandle descendant : descendants) {
+            descendant.destroyForcibly();
+        }
+        process.destroyForcibly();
+        for (ProcessHandle descendant : descendants) {
+            try {
+                descendant.onExit().get(2, TimeUnit.SECONDS);
+            } catch (Exception ignored) {
+                // Best-effort await
+            }
+        }
+        try {
+            process.waitFor(2, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private String readBoundedOutput(Path outputLog) throws IOException {
+        try (InputStream in = Files.newInputStream(outputLog)) {
+            byte[] bytes = in.readNBytes(MAX_OUTPUT_BYTES + 1);
+            if (bytes.length > MAX_OUTPUT_BYTES) {
+                return new String(bytes, 0, MAX_OUTPUT_BYTES, StandardCharsets.UTF_8) + "\n...[output truncated]";
+            }
+            return new String(bytes, StandardCharsets.UTF_8);
         }
     }
 

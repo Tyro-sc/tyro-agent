@@ -148,5 +148,77 @@ class ArtifactWriterTest {
         assertThat(written.planFile()).isAbsolute();
         assertThat(written.handoffFile()).isAbsolute();
         assertThat(written.manifestFile()).isAbsolute();
+        assertThat(Files.readString(written.handoffFile()))
+                .contains("src/test/groovy/com/acme/ui/LoginPageTest.groovy")
+                .doesNotContain(tempDir.toAbsolutePath().toString());
+        assertThat(Files.readString(written.manifestFile()))
+                .contains("src/test/groovy/com/acme/ui/LoginPageTest.groovy")
+                .contains(".tyro-factory/handoff.md")
+                .doesNotContain(tempDir.toAbsolutePath().toString());
+    }
+
+    @Test
+    void rejectsInvalidPackageNameAtWriterBoundary(@TempDir Path output) {
+        var suite = new GeneratedTestSuite(
+                List.of(new GeneratedTestSuite.GeneratedFile("LoginPageTest.groovy", "class LoginPageTest {}")),
+                List.of(),
+                List.of()
+        );
+
+        assertThatThrownBy(() -> writer.writeAll(output, "/tmp/elsewhere", false, samplePlan(), suite, List.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("packageName");
+    }
+
+    @Test
+    void rejectsDuplicateNormalizedTargetsAndDirectoryDestinations(@TempDir Path output) throws Exception {
+        var duplicateSuite = new GeneratedTestSuite(
+                List.of(
+                        new GeneratedTestSuite.GeneratedFile("LoginPageTest.groovy", "first"),
+                        new GeneratedTestSuite.GeneratedFile("./LoginPageTest.groovy", "second")
+                ),
+                List.of(),
+                List.of()
+        );
+
+        assertThatThrownBy(() -> writer.writeAll(output, "com.acme.ui", false, samplePlan(), duplicateSuite, List.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Duplicate");
+
+        Path packageDir = Files.createDirectories(output.resolve("src/test/groovy/com/acme/ui"));
+        Files.createDirectories(packageDir.resolve("SubDir.groovy"));
+        var dirTargetSuite = new GeneratedTestSuite(
+                List.of(new GeneratedTestSuite.GeneratedFile("SubDir.groovy", "content")),
+                List.of(),
+                List.of()
+        );
+
+        assertThatThrownBy(() -> writer.writeAll(output, "com.acme.ui", true, samplePlan(), dirTargetSuite, List.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("directory");
+    }
+
+    @Test
+    void rejectsSymlinkEscapesForMetadataAndPackageDirectories(@TempDir Path tempDir) throws Exception {
+        Path externalDir = Files.createDirectories(tempDir.resolve("external"));
+        Path output = Files.createDirectories(tempDir.resolve("output"));
+        Files.createSymbolicLink(output.resolve(".tyro-factory"), externalDir);
+
+        assertThatThrownBy(() -> writer.writePlanOnly(output, samplePlan()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("symlink");
+
+        Path output2 = Files.createDirectories(tempDir.resolve("output2"));
+        Path srcTest = Files.createDirectories(output2.resolve("src/test"));
+        Files.createSymbolicLink(srcTest.resolve("groovy"), externalDir);
+        var suite = new GeneratedTestSuite(
+                List.of(new GeneratedTestSuite.GeneratedFile("LoginPageTest.groovy", "class LoginPageTest {}")),
+                List.of(),
+                List.of()
+        );
+
+        assertThatThrownBy(() -> writer.writeAll(output2, "com.acme.ui", false, samplePlan(), suite, List.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("symlink");
     }
 }

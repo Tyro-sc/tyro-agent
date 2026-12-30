@@ -82,4 +82,29 @@ class StaticGuardrailTest {
         );
         assertThat(guardrail.validate(javaFileSuite)).anyMatch(v -> v.contains(".groovy"));
     }
+
+    @Test
+    void rejectsGroovyParenlessFindElementAndFindElementsCalls() {
+        var suite = new GeneratedTestSuite(
+                List.of(new GeneratedTestSuite.GeneratedFile(
+                        "LoginPageTest.groovy",
+                        """
+                        package sc.tyro.generated
+                        import static sc.tyro.core.Tyro.*
+                        class LoginPageTest {
+                            void test() {
+                                driver.findElement locator
+                                driver.findElements (By.cssSelector '.btn')
+                            }
+                        }
+                        """
+                )),
+                List.of(),
+                List.of()
+        );
+
+        List<String> violations = guardrail.validate(suite);
+        assertThat(violations).anyMatch(v -> v.contains("findElement"));
+        assertThat(violations).anyMatch(v -> v.contains("By.cssSelector"));
+    }
 }

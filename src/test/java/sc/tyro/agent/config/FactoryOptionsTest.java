@@ -82,4 +82,23 @@ class FactoryOptionsTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("--dispatch");
     }
+
+    @Test
+    void honorsExplicitFalseBooleanFlags() {
+        var args = new DefaultApplicationArguments("--overwrite=false", "--dry-run=false");
+
+        var options = FactoryOptions.from(args);
+
+        assertThat(options.overwrite()).isFalse();
+        assertThat(options.dryRun()).isFalse();
+    }
+
+    @Test
+    void failsOnInvalidBooleanFlagValue() {
+        var args = new DefaultApplicationArguments("--overwrite=maybe");
+
+        assertThatThrownBy(() -> FactoryOptions.from(args))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("--overwrite");
+    }
 }
