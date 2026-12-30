@@ -35,13 +35,14 @@ public class ArtifactWriter {
     }
 
     public Path writePlanOnly(Path outputDir, UiTestPlan plan) {
+        Path normalizedOutput = outputDir.toAbsolutePath().normalize();
         try {
-            Path metaDir = Files.createDirectories(outputDir.resolve(METADATA_DIR));
+            Path metaDir = Files.createDirectories(normalizedOutput.resolve(METADATA_DIR));
             Path planFile = metaDir.resolve("test-plan.json");
             Files.writeString(planFile, objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(plan), StandardCharsets.UTF_8);
             return planFile;
         } catch (IOException e) {
-            throw new UncheckedIOException("Failed to write test-plan.json under " + outputDir, e);
+            throw new UncheckedIOException("Failed to write test-plan.json under " + normalizedOutput, e);
         }
     }
 
@@ -53,7 +54,8 @@ public class ArtifactWriter {
             GeneratedTestSuite suite,
             List<String> guardrailWarnings
     ) {
-        Path packageDir = outputDir.resolve("src/test/groovy")
+        Path normalizedOutput = outputDir.toAbsolutePath().normalize();
+        Path packageDir = normalizedOutput.resolve("src/test/groovy")
                 .resolve(packageName.replace('.', '/'))
                 .toAbsolutePath()
                 .normalize();

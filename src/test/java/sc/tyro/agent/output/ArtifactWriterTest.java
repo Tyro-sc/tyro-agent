@@ -131,4 +131,22 @@ class ArtifactWriterTest {
         assertThat(planFile).isEqualTo(output.resolve(".tyro-factory/test-plan.json")).exists();
         assertThat(output.resolve("src")).doesNotExist();
     }
+
+    @Test
+    void normalizesRelativeOutputDirToAbsolutePaths(@TempDir Path tempDir) throws Exception {
+        Path relativeOutput = Path.of("").toAbsolutePath().relativize(tempDir.resolve("rel-out"));
+        var suite = new GeneratedTestSuite(
+                List.of(new GeneratedTestSuite.GeneratedFile("LoginPageTest.groovy", "package com.acme.ui\nclass LoginPageTest {}")),
+                List.of(),
+                List.of()
+        );
+
+        ArtifactWriter.WrittenArtifacts written = writer.writeAll(
+                relativeOutput, "com.acme.ui", false, samplePlan(), suite, List.of()
+        );
+
+        assertThat(written.planFile()).isAbsolute();
+        assertThat(written.handoffFile()).isAbsolute();
+        assertThat(written.manifestFile()).isAbsolute();
+    }
 }
